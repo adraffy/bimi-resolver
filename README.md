@@ -1,17 +1,17 @@
 # bimi-resolver
 
 An ENSIP-10 wildcard resolver that turns BIMI **Verified Mark Certificates** into ENS records.
-Set it as the resolver of any name, e.g. `raffy.eth`, and then:
+Set it as the resolver of any ENS name, and any domain with a VMC resolves under it:
 
 ```
-paypal.com.raffy.eth   avatar      = data:image/svg+xml;base64,…   (PayPal's trademarked logo)
-                       name        = PayPal, Inc.
-                       description = PayPal, Inc. · Registered Mark BX #1510250 · verified by DigiCert, Inc.
-                       url         = https://paypal.com
+paypal.com.<your-ens-name>   avatar      = data:image/svg+xml;base64,…   (PayPal's trademarked logo)
+                             name        = PayPal, Inc.
+                             description = PayPal, Inc. · Registered Mark BX #1510250 · verified by DigiCert, Inc.
+                             url         = https://paypal.com
 ```
 
 The labels in front of the closest ancestor that uses this resolver are the DNS name
-(`a.b.paypal.co.uk.raffy.eth` → `a.b.paypal.co.uk`). If no ancestor uses it, or it is set on
+(`a.b.paypal.co.uk.<your-ens-name>` → `a.b.paypal.co.uk`). If no ancestor uses it, or it is set on
 the name itself (for example on a DNS name imported into ENS), the whole name is used.
 
 ## How it works
@@ -43,7 +43,7 @@ bun install
 forge test -vv                                   # real certificates from 40 brands
 PORT=8787 bun gateway/server.ts                  # CCIP-Read gateway
 GATEWAY_URL='https://…/{sender}/{data}.json' forge script script/Deploy.s.sol --rpc-url $RPC --broadcast
-RPC=http://127.0.0.1:8545 BASE=raffy.eth bun scripts/e2e.ts paypal.com x.com
+RPC=http://127.0.0.1:8545 BASE=your-name.eth bun scripts/e2e.ts paypal.com x.com
 ```
 
 ## Known limits
