@@ -1,0 +1,16 @@
+{
+  "name": "bimi-resolver",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "gateway": "bun gateway/server.ts",
+    "test": "forge test"
+  },
+  "dependencies": {
+    "@ensdomains/ens-contracts": "^1.7.0",
+    "viem": "^2.58.14"
+  },
+  "devDependencies": {
+    "forge-std": "github:foundry-rs/forge-std#v1.11.0"
+  }
+}
