@@ -1,6 +1,7 @@
 {
   "name": "bimi-resolver",
   "private": true,
+  "license": "MIT",
   "type": "module",
   "scripts": {
     "gateway": "bun gateway/server.ts",

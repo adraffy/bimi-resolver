@@ -4,6 +4,7 @@ pragma solidity ^0.8.24;
 import {SHA1} from "@ensdomains/ens-contracts/contracts/dnssec-oracle/SHA1.sol";
 import {DER} from "./DER.sol";
 import {X509} from "./X509.sol";
+import {CRL} from "./CRL.sol";
 import {Base64} from "./Base64.sol";
 
 interface IExtendedResolver {
@@ -19,10 +20,14 @@ interface IENSRegistry {
 }
 
 /// @notice What the CCIP-Read gateway is asked for. The gateway is untrusted:
-/// it returns the BIMI certificate chain (leaf first, root excluded) and the
-/// uncompressed SVG from the leaf's logotype extension; all of it is verified here.
+/// it returns the BIMI certificate chain (leaf first, root excluded), the CRL covering
+/// each of those certificates, and the uncompressed SVG from the leaf's logotype
+/// extension; all of it is verified here.
 interface IBIMIGateway {
-    function fetchMark(string calldata domain) external view returns (bytes[] memory chain, bytes memory svg);
+    function fetchMark(string calldata domain)
+        external
+        view
+        returns (bytes[] memory chain, bytes[] memory crls, bytes memory svg);
 }
 
 error OffchainLookup(address sender, string[] urls, bytes callData, bytes4 callbackFunction, bytes extraData);
@@ -85,6 +90,7 @@ contract BIMIResolver is IExtendedResolver {
     error Expired(uint256 index);
     error NotCA(uint256 index);
     error BadSignature(uint256 index);
+    error Revoked(uint256 index);
     error UnknownRoot(bytes32 id);
     error NotBIMI();
     error DomainMismatch();
@@ -173,8 +179,9 @@ contract BIMIResolver is IExtendedResolver {
     function resolveCallback(bytes calldata response, bytes calldata extraData) external view returns (bytes memory) {
         (string memory domain, string memory key) = abi.decode(extraData, (string, string));
         if (response.length == 0) return abi.encode("");
-        (bytes[] memory chain, bytes memory svg) = abi.decode(response, (bytes[], bytes));
-        try this.verifyMark(domain, chain, svg) returns (Mark memory m) {
+        (bytes[] memory chain, bytes[] memory crls, bytes memory svg) =
+            abi.decode(response, (bytes[], bytes[], bytes));
+        try this.verifyMark(domain, chain, crls, svg) returns (Mark memory m) {
             return abi.encode(textOf(m, key));
         } catch {
             return abi.encode("");
@@ -222,34 +229,37 @@ contract BIMIResolver is IExtendedResolver {
 
     /// @notice Verify a Verified Mark Certificate chain for `domain` and the logo it certifies.
     /// @param chain DER certificates, leaf first, each signed by the next; the last is signed by a trusted root.
+    /// @param crls DER CRLs: `crls[i]` is the issuer's current list, and covers `chain[i]`.
     /// @param svg the uncompressed SVG, checked against the hash in the leaf's logotype extension.
-    function verifyMark(string memory domain, bytes[] memory chain, bytes memory svg)
+    function verifyMark(string memory domain, bytes[] memory chain, bytes[] memory crls, bytes memory svg)
         public
         view
         returns (Mark memory m)
     {
         uint256 n = chain.length;
-        if (n < 2 || n > 4) revert BadChain();
+        if (n < 2 || n > 4 || crls.length != n) revert BadChain();
         X509.Cert[] memory certs = new X509.Cert[](n);
         for (uint256 i; i < n; i++) {
             certs[i] = X509.parse(chain[i]);
             if (block.timestamp < certs[i].notBefore) revert NotYetValid(i);
             if (block.timestamp > certs[i].notAfter) revert Expired(i);
         }
-        for (uint256 i = 1; i < n; i++) {
-            if (chain[i - 1].hashTLV(certs[i - 1].issuer) != chain[i].hashTLV(certs[i].subject)) revert BadChain();
-            if (!certs[i].isCA) revert NotCA(i);
-            if (!X509.verifySignature(
-                    chain[i - 1], certs[i - 1], X509.modulus(chain[i], certs[i]), X509.exponent(chain[i], certs[i])
-                )) revert BadSignature(i - 1);
-        }
-        {
-            bytes32 rootId = chain[n - 1].hashTLV(certs[n - 1].issuer);
-            RootKey storage root = _roots[rootId];
-            if (root.modulus.length == 0) revert UnknownRoot(rootId);
-            if (!X509.verifySignature(chain[n - 1], certs[n - 1], root.modulus, root.exponent)) {
-                revert BadSignature(n - 1);
+        for (uint256 i; i < n; i++) {
+            bytes32 issuer = chain[i].hashTLV(certs[i].issuer);
+            bytes memory mod;
+            bytes memory exp;
+            if (i + 1 < n) {
+                if (issuer != chain[i + 1].hashTLV(certs[i + 1].subject)) revert BadChain();
+                if (!certs[i + 1].isCA) revert NotCA(i + 1);
+                mod = X509.modulus(chain[i + 1], certs[i + 1]);
+                exp = X509.exponent(chain[i + 1], certs[i + 1]);
+            } else {
+                RootKey storage root = _roots[issuer];
+                (mod, exp) = (root.modulus, root.exponent);
+                if (mod.length == 0) revert UnknownRoot(issuer);
             }
+            if (!X509.verifySignature(chain[i], certs[i], mod, exp)) revert BadSignature(i);
+            if (CRL.isRevoked(crls[i], chain[i], certs[i], mod, exp)) revert Revoked(i);
         }
 
         bytes memory leaf = chain[0];

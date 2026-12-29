@@ -17,14 +17,15 @@ library X509 {
     bytes constant OID_EKU = hex"551d25";
     bytes constant OID_SAN = hex"551d11";
     bytes constant OID_BASIC_CONSTRAINTS = hex"551d13";
+    bytes constant OID_CRL_DP = hex"551d1f";
     bytes constant OID_LOGOTYPE = hex"2b0601050507010c";
     bytes constant OID_EKU_BIMI = hex"2b0601050507031f";
 
     struct Cert {
         DER.Node tbs; // whole tbsCertificate TLV is [tbs.header, tbs.end)
         bytes32 sigAlg; // keccak(OID)
-        uint256 sigStart;
-        uint256 sigEnd;
+        DER.Node sig; // BIT STRING
+        DER.Node serial;
         DER.Node issuer;
         DER.Node subject;
         uint64 notBefore;
@@ -37,24 +38,21 @@ library X509 {
         bool bimiEKU;
         DER.Node san; // SEQUENCE OF GeneralName (tag 0 if absent)
         DER.Node logotype; // LogotypeExtn SEQUENCE (tag 0 if absent)
+        DER.Node crlDP; // cRLDistributionPoints SEQUENCE (tag 0 if absent)
     }
 
     error X509UnsupportedKey();
-    error X509BadBitString();
 
     function parse(bytes memory der) internal pure returns (Cert memory c) {
         DER.Node memory cert = der.at(0).expect(0x30);
         c.tbs = der.first(cert).expect(0x30);
         DER.Node memory alg = der.next(c.tbs, cert).expect(0x30);
         c.sigAlg = der.hashContent(der.first(alg).expect(0x06));
-        DER.Node memory sig = der.next(alg, cert).expect(0x03);
-        if (der[sig.start] != 0) revert X509BadBitString();
-        c.sigStart = sig.start + 1;
-        c.sigEnd = sig.end;
+        c.sig = der.next(alg, cert).expect(0x03);
 
         DER.Node memory n = der.first(c.tbs);
         if (n.tag == 0xa0) n = der.next(n, c.tbs); // version
-        n.expect(0x02); // serialNumber
+        c.serial = n.expect(0x02);
         n = der.next(n, c.tbs).expect(0x30); // signature AlgorithmIdentifier
         c.issuer = n = der.next(n, c.tbs).expect(0x30);
         n = der.next(n, c.tbs).expect(0x30); // validity
@@ -106,6 +104,8 @@ library X509 {
                 c.san = inner;
             } else if (h == keccak256(OID_LOGOTYPE)) {
                 c.logotype = inner;
+            } else if (h == keccak256(OID_CRL_DP)) {
+                c.crlDP = inner;
             } else if (h == keccak256(OID_BASIC_CONSTRAINTS)) {
                 if (inner.end > inner.start) {
                     DER.Node memory ca = der.first(inner);
@@ -125,19 +125,34 @@ library X509 {
         view
         returns (bool)
     {
-        uint256 len = c.tbs.end - c.tbs.header;
+        return verifySigned(der, c.tbs, c.sigAlg, c.sig, mod, exp);
+    }
+
+    /// @notice Verify an X.509 SIGNED{} structure (certificate or CRL).
+    /// @param sigAlg keccak256 of the signature algorithm OID
+    /// @param sig the signature BIT STRING
+    function verifySigned(
+        bytes memory der,
+        DER.Node memory tbs,
+        bytes32 sigAlg,
+        DER.Node memory sig,
+        bytes memory mod,
+        bytes memory exp
+    ) internal view returns (bool) {
+        if (sig.end == sig.start || der[sig.start] != 0) return false; // unused bits
+        uint256 len = tbs.end - tbs.header;
         bytes memory digest;
         bytes memory prefix;
-        if (c.sigAlg == keccak256(OID_SHA256_RSA)) {
-            digest = abi.encodePacked(_sha256(der, c.tbs.header, len));
+        if (sigAlg == keccak256(OID_SHA256_RSA)) {
+            digest = abi.encodePacked(_sha256(der, tbs.header, len));
             prefix = RSA.SHA256_PREFIX;
-        } else if (c.sigAlg == keccak256(OID_SHA384_RSA)) {
-            digest = SHA384.hash(der, c.tbs.header, len);
+        } else if (sigAlg == keccak256(OID_SHA384_RSA)) {
+            digest = SHA384.hash(der, tbs.header, len);
             prefix = RSA.SHA384_PREFIX;
         } else {
             return false;
         }
-        return RSA.verify(der.slice(c.sigStart, c.sigEnd), mod, exp, prefix, digest);
+        return RSA.verify(der.slice(sig.start + 1, sig.end), mod, exp, prefix, digest);
     }
 
     function modulus(bytes memory der, Cert memory c) internal pure returns (bytes memory) {

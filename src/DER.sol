@@ -16,11 +16,16 @@ library DER {
     error DERUnexpectedTag(uint256 offset, uint8 expected, uint8 actual);
 
     function at(bytes memory b, uint256 p) internal pure returns (Node memory n) {
-        if (p + 2 > b.length) revert DERMalformed(p);
         n.header = p;
-        n.tag = uint8(b[p]);
+        (n.tag, n.start, n.end) = read(b, p);
+    }
+
+    /// @dev Tag and content range of the TLV at `p`, without allocating a Node.
+    function read(bytes memory b, uint256 p) internal pure returns (uint8 tag, uint256 s, uint256 e) {
+        if (p + 2 > b.length) revert DERMalformed(p);
+        tag = uint8(b[p]);
         uint256 len = uint8(b[p + 1]);
-        uint256 s = p + 2;
+        s = p + 2;
         if (len & 0x80 != 0) {
             uint256 k = len & 0x7f;
             if (k == 0 || k > 4 || s + k > b.length) revert DERMalformed(p);
@@ -30,9 +35,8 @@ library DER {
             }
             s += k;
         }
-        n.start = s;
-        n.end = s + len;
-        if (n.end > b.length) revert DERMalformed(p);
+        e = s + len;
+        if (e > b.length) revert DERMalformed(p);
     }
 
     /// @dev First child of a constructed node.

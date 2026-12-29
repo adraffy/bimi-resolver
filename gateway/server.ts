@@ -1,10 +1,11 @@
 // CCIP-Read (ERC-3668) gateway for BIMIResolver.
-// Answers fetchMark(domain) with abi.encode(bytes[] chain, bytes svg), or 0x if there is none.
+// Answers fetchMark(domain) with abi.encode(bytes[] chain, bytes[] crls, bytes svg), or 0x if there is none.
 import { decodeFunctionData, encodeAbiParameters, parseAbi, toHex, type Hex } from "viem";
 import { fetchMark, type Mark } from "./bimi.ts";
 
-const abi = parseAbi(["function fetchMark(string domain) view returns (bytes[] chain, bytes svg)"]);
+const abi = parseAbi(["function fetchMark(string domain) view returns (bytes[] chain, bytes[] crls, bytes svg)"]);
 const TTL = 60 * 60 * 1000;
+const RETRY = 60 * 1000; // after a failure, so an outage doesn't blank a domain for a full TTL
 const cache = new Map<string, { at: number; value: Promise<Hex> }>();
 const DOMAIN = /^(?=.{1,253}$)([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9-]{2,63}$/i;
 
@@ -15,12 +16,16 @@ function answer(domain: string): Promise<Hex> {
   const value = fetchMark(key)
     .catch((e) => {
       console.error(`${key}: ${e?.message ?? e}`);
+      cache.set(key, { at: Date.now() - TTL + RETRY, value });
       return undefined;
     })
     .then((m: Mark | undefined): Hex => {
       console.log(`${key}: ${m ? `chain=${m.chain.length} svg=${m.svg.length}B` : "none"}`);
       return m
-        ? encodeAbiParameters([{ type: "bytes[]" }, { type: "bytes" }], [m.chain.map((c) => toHex(c)), toHex(m.svg)])
+        ? encodeAbiParameters(
+            [{ type: "bytes[]" }, { type: "bytes[]" }, { type: "bytes" }],
+            [m.chain.map((c) => toHex(c)), m.crls.map((c) => toHex(c)), toHex(m.svg)],
+          )
         : "0x";
     });
   cache.set(key, { at: Date.now(), value });
